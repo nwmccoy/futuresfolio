@@ -1,0 +1,23 @@
+const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),E=require('./engine');
+// Synthetic format fixture. No user trade data is distributed.
+const header='symbol,_priceFormat,_priceFormatType,_tickSize,buyFillId,sellFillId,qty,buyPrice,sellPrice,pnl,boughtTimestamp,soldTimestamp,duration';
+const raw=header+'\nMNQH7,-2,0,0.25,B1,S1,2,20000,20025,$100.00,12/21/2026 09:30:00,12/21/2026 09:40:00,10min\nMNQH7,-2,0,0.25,B2,S2,1,20000,19980,$(40.00),12/21/2026 10:00:00,12/21/2026 09:55:00,5min\nMNQH7,-2,0,0.25,B3,S3,1,20000,20010,$20.00,12/21/2026 11:00:00,12/21/2026 11:01:00,1min';
+let parsed=E.parsePerformance(raw,'Test');assert.equal(parsed.trades.length,3);assert.equal(parsed.warnings.length,0);assert.equal(parsed.trades[1].side,'Short');assert.equal(parsed.trades[0].basis,'gross');assert.equal(parsed.trades[1].reported,-40);assert.equal(E.merge(parsed.trades,E.parsePerformance(raw,'Test').trades).length,3);assert.equal(E.merge(parsed.trades,E.parsePerformance(raw,'Demo').trades).length,6);assert.equal(E.metrics(parsed.trades[0],{stop:19990},{fees:{MNQ:2}}).net,96);assert.equal(E.metrics(parsed.trades[0],{stop:19990},{fees:{MNQ:2}}).risk,40);assert.equal(E.metrics(parsed.trades[0],{stop:19990},{fees:{MNQ:2}}).r,2.4);assert.equal(E.metrics(parsed.trades[0],{riskDollars:50},{}).r,2);assert.equal(E.metrics(parsed.trades[0],{},{}).feeKnown,false);assert.equal(E.metrics(parsed.trades[0],{},{}).seconds,600);assert.equal(E.metrics(parsed.trades[0],{},{}).ticks,100);
+let desktop='Trade number,Instrument,Account,Market pos.,Qty,Entry price,Exit price,Entry time,Exit time,Profit,Commission\n1,MNQ 03-27,Sim101,Long,1,20000,20020,12/21/2026 9:30:00 AM,12/21/2026 9:35:00 AM,$40.00,$1.20\n2,NQ 03-27,Sim101,Short,1,20000,19990,12/21/2026 9:40:00 AM,12/21/2026 9:45:00 AM,$198.00,$2.00';
+let dt=E.parsePerformance(desktop).trades;assert.equal(dt.length,2);assert.equal(dt[0].basis,'gross');assert.equal(dt[1].basis,'net');assert.equal(E.metrics(dt[0],{},{}).net,38.8);assert.equal(E.metrics(dt[1],{},{fees:{NQ:9}}).net,198);assert.equal(E.rootSymbol('M2KH7'),'M2K');assert.equal(E.timestamp('12/31/2026 12:05:00 AM'),'2026-12-31T00:05:00');assert.equal(E.timestamp('2/31/2026 10:05:00'),'');assert.equal(E.parsePerformance('Symbol,Price\nMNQ,1').trades.length,0);
+const nodes=new Map(),node=id=>{if(!nodes.has(id))nodes.set(id,{innerHTML:'',textContent:'',classList:{toggle(){}},showModal(){},close(){}});return nodes.get(id)};
+let storage;
+const ctx=vm.createContext({Engine:E,document:{getElementById:node,body:{classList:{toggle(){}}}},localStorage:{getItem(){return null},setItem(k,v){assert.equal(k,'futuresfolio-v1');storage=JSON.parse(v)}},window:{addEventListener(){}},location:{hash:''},console});
+vm.runInContext(fs.readFileSync(__dirname+'/dashboard.js','utf8'),ctx);vm.runInContext(fs.readFileSync(__dirname+'/app.js','utf8'),ctx);
+assert.match(node('content').innerHTML,/Start your futures journal/);
+ctx.fixture=parsed.trades;vm.runInContext('db.trades=fixture;render()',ctx);
+assert.match(node('content').innerHTML,/\$80\.00/);assert.match(node('content').innerHTML,/66\.7%/);assert.match(node('content').innerHTML,/gross or fee-incomplete/);
+vm.runInContext('db.settings.fees.MNQ=2;render()',ctx);assert.match(node('content').innerHTML,/\$72\.00/);assert.match(node('content').innerHTML,/Net P&L|Net P&amp;L/);
+vm.runInContext('db.notes[fixture[0].id]={riskDollars:40};setUnit("R")',ctx);assert.match(node('content').innerHTML,/2\.40R/);
+vm.runInContext('setUnit("$");go("Trade log")',ctx);assert.match(node('content').innerHTML,/MNQH7/);assert.match(node('content').innerHTML,/Ticks/);
+vm.runInContext('go("Reports")',ctx);assert.match(node('content').innerHTML,/Entry hour/);assert.match(node('content').innerHTML,/Expectancy/);
+vm.runInContext('go("Settings")',ctx);assert.match(node('content').innerHTML,/Round-turn fees by contract/);
+vm.runInContext('go("Overview");review(fixture[0].id)',ctx);assert.match(node('modal').innerHTML,/Initial risk override/);
+console.log('PASS: NinjaTrader Performance CSV, desktop Trades CSV, gross/net commission detection, fees, direction, points/ticks, fill-pair dedup, R, dashboard, review, reports and settings.');
+// Optional external actual CSV validation; not included in deliverable.
+if(process.argv[2]){const x=E.parsePerformance(fs.readFileSync(process.argv[2],'utf8'),'Local validation');assert(x.trades.length>0);assert.equal(E.merge(x.trades,E.parsePerformance(fs.readFileSync(process.argv[2],'utf8'),'Local validation').trades).length,x.trades.length);console.log('Actual CSV:',x.trades.length,'trades, gross P&L',E.round(x.trades.reduce((s,t)=>s+t.reported,0)),'warnings',x.warnings.length)}
